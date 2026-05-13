@@ -155,6 +155,9 @@ class GitFlowPanel {
                 progress.report({ message: 'Committing changes...' });
                 await this.git!.commit(commitMessage);
 
+                // Rename branch to ensure we don't accidentally get 'master' when 'main' is desired
+                await this.git!.branch(['-M', branch]);
+
                 // Push
                 progress.report({ message: `Pushing to origin ${branch}...` });
                 await this.git!.push(['-u', 'origin', branch]);
