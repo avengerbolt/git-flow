@@ -2,70 +2,59 @@ import * as vscode from 'vscode';
 import simpleGit, { SimpleGit } from 'simple-git';
 
 export function activate(context: vscode.ExtensionContext) {
-    let disposable = vscode.commands.registerCommand('antigravityGitFlow.openPanel', () => {
-        GitFlowPanel.createOrShow(context.extensionUri);
+    const provider = new GitFlowViewProvider(context.extensionUri);
+
+    context.subscriptions.push(
+        vscode.window.registerWebviewViewProvider(GitFlowViewProvider.viewType, provider)
+    );
+
+    let disposable = vscode.commands.registerCommand('antigravityGitFlow.focusView', () => {
+        vscode.commands.executeCommand(`${GitFlowViewProvider.viewType}.focus`);
     });
 
     context.subscriptions.push(disposable);
 }
 
-class GitFlowPanel {
-    public static currentPanel: GitFlowPanel | undefined;
-    public static readonly viewType = 'gitFlowPanel';
-
-    private readonly _panel: vscode.WebviewPanel;
-    private readonly _extensionUri: vscode.Uri;
-    private _disposables: vscode.Disposable[] = [];
+class GitFlowViewProvider implements vscode.WebviewViewProvider {
+    public static readonly viewType = 'antigravityGitFlow.sidebarView';
+    
+    private _view?: vscode.WebviewView;
     private git: SimpleGit | undefined;
 
-    public static createOrShow(extensionUri: vscode.Uri) {
-        const column = vscode.window.activeTextEditor
-            ? vscode.window.activeTextEditor.viewColumn
-            : undefined;
+    constructor(private readonly _extensionUri: vscode.Uri) { }
 
-        if (GitFlowPanel.currentPanel) {
-            GitFlowPanel.currentPanel._panel.reveal(column);
-            return;
-        }
+    public resolveWebviewView(
+        webviewView: vscode.WebviewView,
+        context: vscode.WebviewViewResolveContext,
+        _token: vscode.CancellationToken,
+    ) {
+        this._view = webviewView;
 
-        const panel = vscode.window.createWebviewPanel(
-            GitFlowPanel.viewType,
-            'Git Flow',
-            column || vscode.ViewColumn.One,
-            {
-                enableScripts: true,
-                localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')]
+        webviewView.webview.options = {
+            enableScripts: true,
+            localResourceRoots: [this._extensionUri]
+        };
+
+        webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
+
+        webviewView.webview.onDidReceiveMessage(async (message) => {
+            switch (message.command) {
+                case 'refreshBranches':
+                    await this._refreshBranches();
+                    return;
+                case 'executeGitFlow':
+                    await this._executeGitFlow(message.branch, message.commitMessage);
+                    return;
+                case 'initGitRepo':
+                    await this._initGitRepo(message.remoteUrl);
+                    return;
             }
-        );
+        });
 
-        GitFlowPanel.currentPanel = new GitFlowPanel(panel, extensionUri);
+        this._initializeGit();
     }
 
-    private constructor(panel: vscode.WebviewPanel, extensionUri: vscode.Uri) {
-        this._panel = panel;
-        this._extensionUri = extensionUri;
-
-        this._update();
-        this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
-
-        this._panel.webview.onDidReceiveMessage(
-            async (message) => {
-                switch (message.command) {
-                    case 'refreshBranches':
-                        await this._refreshBranches();
-                        return;
-                    case 'executeGitFlow':
-                        await this._executeGitFlow(message.branch, message.commitMessage);
-                        return;
-                    case 'initGitRepo':
-                        await this._initGitRepo(message.remoteUrl);
-                        return;
-                }
-            },
-            null,
-            this._disposables
-        );
-
+    private _initializeGit() {
         const workspaceFolders = vscode.workspace.workspaceFolders;
         if (workspaceFolders && workspaceFolders.length > 0) {
             this.git = simpleGit(workspaceFolders[0].uri.fsPath);
@@ -76,21 +65,23 @@ class GitFlowPanel {
 
     private async _refreshBranches() {
         if (!this.git) {
-            vscode.window.showErrorMessage('Git is not initialized for this workspace.');
-            return;
+            this._initializeGit();
+            if (!this.git) return;
         }
+
+        if (!this._view) return;
 
         try {
             const isRepo = await this.git.checkIsRepo();
             if (!isRepo) {
-                this._panel.webview.postMessage({ command: 'notARepo' });
+                this._view.webview.postMessage({ command: 'notARepo' });
                 return;
             }
 
             const branchSummary = await this.git.branchLocal();
             const branches = branchSummary.all;
             const currentBranch = branchSummary.current;
-            this._panel.webview.postMessage({ command: 'updateBranches', branches, currentBranch });
+            this._view.webview.postMessage({ command: 'updateBranches', branches, currentBranch });
         } catch (error: any) {
             vscode.window.showErrorMessage(`Failed to fetch branches: ${error.message}`);
         }
@@ -111,7 +102,7 @@ class GitFlowPanel {
     }
 
     private async _executeGitFlow(branch: string, commitMessage: string) {
-        if (!this.git) return;
+        if (!this.git || !this._view) return;
 
         if (!commitMessage || commitMessage.trim() === '') {
             vscode.window.showErrorMessage('Commit message cannot be empty.');
@@ -119,8 +110,6 @@ class GitFlowPanel {
         }
 
         if (!branch) {
-            // It could be a brand new repo with no branches yet. If there are no branches, git needs to make the first commit
-            // before branches appear.
             vscode.window.showErrorMessage('Please select a branch (if it is empty, make your first commit directly or type "main" to create it).');
             return;
         }
@@ -135,11 +124,9 @@ class GitFlowPanel {
                 progress.report({ message: `Switching to branch ${branch}...` });
                 const branchSummary = await this.git!.branchLocal();
                 if (!branchSummary.all.includes(branch)) {
-                    // Branch doesn't exist, we might be in an empty repo
                     const log = await this.git!.log().catch(() => null);
                     if (!log) {
                         // Empty repo (no commits yet). First commit creates the default branch.
-                        // We will just commit, and branch might automatically be created.
                     } else {
                         await this.git!.checkoutLocalBranch(branch);
                     }
@@ -164,30 +151,12 @@ class GitFlowPanel {
 
                 vscode.window.showInformationMessage('Git flow executed successfully! (Add, Commit, Push)');
                 
-                this._panel.webview.postMessage({ command: 'flowSuccess' });
+                this._view!.webview.postMessage({ command: 'flowSuccess' });
 
             } catch (error: any) {
                 vscode.window.showErrorMessage(`Git Flow Error: ${error.message}`);
             }
         });
-    }
-
-    public dispose() {
-        GitFlowPanel.currentPanel = undefined;
-        this._panel.dispose();
-
-        while (this._disposables.length) {
-            const x = this._disposables.pop();
-            if (x) {
-                x.dispose();
-            }
-        }
-    }
-
-    private _update() {
-        const webview = this._panel.webview;
-        this._panel.title = 'Antigravity Git Flow';
-        this._panel.webview.html = this._getHtmlForWebview(webview);
     }
 
     private _getHtmlForWebview(webview: vscode.Webview) {
@@ -202,22 +171,22 @@ class GitFlowPanel {
                         font-family: var(--vscode-font-family);
                         color: var(--vscode-editor-foreground);
                         background-color: var(--vscode-editor-background);
-                        padding: 20px;
+                        padding: 10px;
                         display: flex;
                         flex-direction: column;
                         gap: 15px;
                     }
-                    h1 { font-size: 1.5em; margin-bottom: 0; }
                     .form-group { display: flex; flex-direction: column; gap: 5px; }
-                    label { font-weight: bold; }
+                    label { font-weight: bold; font-size: 0.9em; }
                     select, textarea, input {
                         width: 100%;
-                        padding: 8px;
+                        padding: 6px;
                         box-sizing: border-box;
                         background-color: var(--vscode-input-background);
                         color: var(--vscode-input-foreground);
                         border: 1px solid var(--vscode-input-border);
                         border-radius: 4px;
+                        font-size: 0.9em;
                     }
                     select:focus, textarea:focus, input:focus {
                         outline: 1px solid var(--vscode-focusBorder);
@@ -227,48 +196,46 @@ class GitFlowPanel {
                         background-color: var(--vscode-button-background);
                         color: var(--vscode-button-foreground);
                         border: none;
-                        padding: 10px 15px;
+                        padding: 8px 12px;
                         cursor: pointer;
                         border-radius: 4px;
                         font-weight: bold;
                         text-align: center;
+                        font-size: 0.9em;
+                        width: 100%;
                     }
                     button:hover { background-color: var(--vscode-button-hoverBackground); }
                     button:disabled { opacity: 0.5; cursor: not-allowed; }
                 </style>
             </head>
             <body>
-                <h1>Antigravity Git Flow</h1>
-                <p>Add all, commit, and push in one go.</p>
-                
                 <div id="init-repo-section" style="display: none;" class="form-group">
-                    <h2>Initialize Git Repository</h2>
-                    <p>This project is not a Git repository. You can initialize it now.</p>
+                    <p style="font-size: 0.9em; margin-top: 0;">This project is not a Git repository.</p>
                     <div class="form-group" style="margin-bottom: 10px;">
                         <label for="remote-url">Remote Origin URL (Optional)</label>
                         <input type="text" id="remote-url" placeholder="https://github.com/user/repo.git">
                     </div>
-                    <button id="init-btn">Initialize Git & Add Remote</button>
+                    <button id="init-btn">Initialize Git</button>
                 </div>
 
                 <div id="git-flow-section" style="display: none;">
                     <div class="form-group" style="margin-bottom: 15px;">
                         <label for="branch-select">Target Branch</label>
-                        <div style="display: flex; gap: 10px;">
-                            <select id="branch-select">
-                                <option value="">Loading branches...</option>
+                        <div style="display: flex; gap: 5px;">
+                            <select id="branch-select" style="flex: 1;">
+                                <option value="">Loading...</option>
                             </select>
-                            <input type="text" id="new-branch" placeholder="Or type new branch (e.g. main)" style="display: none;" />
-                            <button id="refresh-btn" type="button" style="width: auto;">Refresh</button>
+                            <input type="text" id="new-branch" placeholder="e.g. main" style="display: none; flex: 1;" />
+                            <button id="refresh-btn" type="button" style="width: auto; padding: 6px 10px;">↻</button>
                         </div>
                     </div>
 
                     <div class="form-group" style="margin-bottom: 15px;">
                         <label for="commit-message">Commit Message</label>
-                        <textarea id="commit-message" rows="4" placeholder="Enter your commit message here..."></textarea>
+                        <textarea id="commit-message" rows="3" placeholder="Enter commit message..."></textarea>
                     </div>
 
-                    <button id="execute-btn">Execute Git Flow (Add, Commit, Push)</button>
+                    <button id="execute-btn">Commit & Push</button>
                 </div>
 
                 <script>
@@ -290,7 +257,7 @@ class GitFlowPanel {
 
                     refreshBtn.addEventListener('click', () => {
                         vscode.postMessage({ command: 'refreshBranches' });
-                        branchSelect.innerHTML = '<option value="">Loading branches...</option>';
+                        branchSelect.innerHTML = '<option value="">Loading...</option>';
                     });
 
                     initBtn.addEventListener('click', () => {
@@ -340,7 +307,7 @@ class GitFlowPanel {
                                 branchSelect.innerHTML = '';
                                 
                                 if (message.branches.length === 0) {
-                                    // Empty repository, no commits yet. Allow typing a branch name.
+                                    // Empty repository
                                     branchSelect.style.display = 'none';
                                     newBranchInput.style.display = 'block';
                                     newBranchInput.value = 'main';
@@ -363,7 +330,7 @@ class GitFlowPanel {
                                 break;
                             case 'flowSuccess':
                                 executeBtn.disabled = false;
-                                executeBtn.textContent = 'Execute Git Flow (Add, Commit, Push)';
+                                executeBtn.textContent = 'Commit & Push';
                                 commitMessage.value = '';
                                 vscode.postMessage({ command: 'refreshBranches' });
                                 break;

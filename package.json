@@ -1,21 +1,44 @@
 {
   "name": "antigravity-git-flow",
+  "publisher": "antigravity",
   "displayName": "Antigravity Git Flow",
   "description": "Git flow extension with add, commit, push functionality.",
   "version": "1.0.0",
+  "icon": "extension_icon.png",
   "engines": {
     "vscode": "^1.80.0"
   },
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onView:antigravityGitFlow.sidebarView"
+  ],
   "main": "./out/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "antigravityGitFlowContainer",
+          "title": "Antigravity Git",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "antigravityGitFlowContainer": [
+        {
+          "type": "webview",
+          "id": "antigravityGitFlow.sidebarView",
+          "name": "Git Flow",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
     "commands": [
       {
-        "command": "antigravityGitFlow.openPanel",
-        "title": "Antigravity: Git Flow Panel"
+        "command": "antigravityGitFlow.focusView",
+        "title": "Antigravity: Focus Git Flow"
       }
     ]
   },
