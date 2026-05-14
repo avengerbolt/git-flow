@@ -2,8 +2,9 @@
   "name": "antigravity-git-flow",
   "publisher": "antigravity",
   "displayName": "Antigravity Git Flow",
-  "description": "Git flow extension with add, commit, push functionality.",
+  "description": "A streamlined Git workflow tool for one-click add, commit, and push directly from your sidebar.",
   "version": "1.0.0",
+  "author": "Sherin Varghese",
   "icon": "extension_icon.png",
   "engines": {
     "vscode": "^1.80.0"
@@ -11,6 +12,7 @@
   "categories": [
     "Other"
   ],
+  "license": "MIT",
   "activationEvents": [
     "onView:antigravityGitFlow.sidebarView"
   ],
